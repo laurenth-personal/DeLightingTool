@@ -18,7 +18,6 @@ namespace UnityEditor.DelightingInternal
         internal static string kDefaultPositionTextureSuffix = "_position";
         internal static string kDefaultMaskTextureSuffix = "_mask";
 
-        ComputeMaterialLibrary library = UnityEngine.Object.FindFirstObjectByType<ComputeMaterialLibrary>();
         static ComputeShader s_LUTGatherArrayComputeShader = null;
         static ComputeShader kLUTGatherArrayComputeShader { get { return s_LUTGatherArrayComputeShader ?? (s_LUTGatherArrayComputeShader = (ComputeShader)Resources.Load("LUTArrayGather")); } }
         static ComputeShader s_LatLongArrayGatherComputeShader = null;
