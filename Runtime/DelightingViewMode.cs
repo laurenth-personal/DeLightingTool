@@ -1,6 +1,6 @@
 namespace UnityEngine.Delighting
 {
-    enum DelightingViewMode
+    public enum DelightingViewMode
     {
         Base,
         BaseUnlit,
@@ -8,6 +8,7 @@ namespace UnityEngine.Delighting
         BentNormals,
         AmbientOcclusion,
         BaseAlpha,
-        Mask
+        Mask,
+        Position
     }
 }

@@ -1,38 +1,40 @@
 using System;
 using System.Collections;
-using System.IO;
 using UnityEngine;
 using UnityEngine.Assertions;
-using UnityObject = UnityEngine.Object;
 
 namespace UnityEngine.Delighting
 {
 
-    public class RuntimeDelightingService : MonoBehaviour
+    public class RuntimeDelightingService : MonoBehaviour, IDisposable
     {
-        internal static string kDefaultBaseTextureSuffix = "_DLBC";
-        internal static string kDefaultNormalsTextureSuffix = "_DLN";
-        internal static string kDefaultBentNormalsTextureSuffix = "_DLBN";
-        internal static string kDefaultAmbientOcclusionTextureSuffix = "_DLAO";
-        internal static string kDefaultPositionTextureSuffix = "_position";
-        internal static string kDefaultMaskTextureSuffix = "_mask";
-
-        public Texture2D diffuse;
-        public Texture2D bentNormal;
-        public Texture2D normal;
-        public Texture2D posittion;
-        public Texture2D mask;
-        public Texture2D ambientOcclusion;
-        
+        public Texture2D baseTexture;
+        public Texture2D normalsTexture;
+        public Texture2D bentNormalsTexture;
+        public Texture2D ambientOcclusionTexture;
+        public Texture2D positionTexture;
+        public Texture2D maskTexture;
 
         public ComputeShader s_LUTGatherArrayComputeShader = null;
-        //static ComputeShader kLUTGatherArrayComputeShader { get { return s_LUTGatherArrayComputeShader ?? (s_LUTGatherArrayComputeShader = (ComputeShader)Resources.Load("LUTArrayGather")); } }
+        ComputeShader kLUTGatherArrayComputeShader
+        {
+            get { return s_LUTGatherArrayComputeShader ?? (s_LUTGatherArrayComputeShader = Resources.Load<ComputeShader>("LUTArrayGather")); }
+        }
         public ComputeShader s_LatLongArrayGatherComputeShader = null;
-        //static ComputeShader kLatLongArrayGatherComputeShader { get { return s_LatLongArrayGatherComputeShader ?? (s_LatLongArrayGatherComputeShader = (ComputeShader)Resources.Load("LatLongArrayGather")); } }
+        ComputeShader kLatLongArrayGatherComputeShader
+        {
+            get { return s_LatLongArrayGatherComputeShader ?? (s_LatLongArrayGatherComputeShader = Resources.Load<ComputeShader>("LatLongArrayGather")); }
+        }
         public ComputeShader s_LatLongAverageComputeShader = null;
-        //static ComputeShader kLatLongAverageComputeShader { get { return s_LatLongAverageComputeShader ?? (s_LatLongAverageComputeShader ?? (ComputeShader)Resources.Load("LatLongAverage")); } }
+        ComputeShader kLatLongAverageComputeShader
+        {
+            get { return s_LatLongAverageComputeShader ?? (s_LatLongAverageComputeShader = Resources.Load<ComputeShader>("LatLongAverage")); }
+        }
         public ComputeShader s_CleanBufferShader = null;
-        //static ComputeShader kCleanBufferShader { get { return s_CleanBufferShader ?? (s_CleanBufferShader ?? (ComputeShader)Resources.Load("CleanBuffer")); } }
+        ComputeShader kCleanBufferShader
+        {
+            get { return s_CleanBufferShader ?? (s_CleanBufferShader = Resources.Load<ComputeShader>("CleanBuffer")); }
+        }
 
 
         static Material s_PreviewMaterial = null;
@@ -83,38 +85,53 @@ namespace UnityEngine.Delighting
         const int kGridSize = 1;
         const int kEnvSize = 64;
 
-/*
-        internal DelightingViewModel vm { get { return m_ViewModel; } }
-        DelightingViewModel m_ViewModel = null;
-*/
+        [SerializeField]
+        RuntimeDelightingSettings m_Settings = new RuntimeDelightingSettings();
+
+        public RuntimeDelightingSettings settings { get { return m_Settings; } }
+        RuntimeDelightingSettings vm { get { return m_Settings; } }
+
+        Vector4 safetyZoneParams
+        {
+            get
+            {
+                var width = bentNormalsTexture != null ? bentNormalsTexture.width : 0;
+                var height = bentNormalsTexture != null ? bentNormalsTexture.height : 0;
+                return new Vector4(
+                    width > 0 ? vm.exposureGizmoPosition.x / width : 0f,
+                    height > 0 ? 1f - vm.exposureGizmoPosition.y / height : 0f,
+                    vm.exposureGizmoRadius,
+                    vm.switchYZaxes ? 1f : 0f);
+            }
+        }
+
         RenderTexture m_Result = null;
         RenderTexture m_ColorCorrect = null;
         RenderTexture m_AOCorrected = null;
         public Texture result { get { return m_ColorCorrect; } }
-        private RenderTexture m_DefaultMask;
-        public ILogger log { get; set; }
-
         ComputeBuffer m_LatLongArray = null;
         ComputeBuffer m_LutArrayGather = null;
 
-/*
-        public RuntimeDelightingService()
+        void Awake()
         {
-            //m_ViewModel = new DelightingViewModel(this);
-            log = UnityEngine.Debug.unityLogger;
-        }*/
+            if (m_Settings == null)
+                m_Settings = new RuntimeDelightingSettings();
+        }
 
         public void Dispose()
         {
-            //m_ViewModel.Dispose();
             RuntimeDelightingHelpers.DeleteRTIfRequired(m_Result);
             m_Result = null;
             RuntimeDelightingHelpers.DeleteRTIfRequired(m_AOCorrected);
             m_AOCorrected = null;
             RuntimeDelightingHelpers.DeleteRTIfRequired(m_ColorCorrect);
             m_ColorCorrect = null;
-            RuntimeDelightingHelpers.DeleteRTIfRequired(m_DefaultMask);
-            m_DefaultMask = null;
+            RuntimeDelightingHelpers.DeleteRTIfRequired(vm.previewTexture);
+            vm.previewTexture = null;
+            RuntimeDelightingHelpers.DeleteRTIfRequired(vm.latLongA);
+            vm.latLongA = null;
+            RuntimeDelightingHelpers.DeleteRTIfRequired(vm.bakedLUT);
+            vm.bakedLUT = null;
 
 
             if (m_LatLongArray != null)
@@ -122,89 +139,107 @@ namespace UnityEngine.Delighting
                 m_LatLongArray.Release();
                 m_LatLongArray = null;
             }
-            /*
             if (vm.latLongAverage != null)
             {
                 vm.latLongAverage.Release();
                 vm.latLongAverage = null;
-            }*/
+            }
             if (m_LutArrayGather != null)
             {
                 m_LutArrayGather.Release();
                 m_LutArrayGather = null;
             }
+
+        }
+
+        void OnDestroy()
+        {
+            Dispose();
         }
 
 #region API
         public Delighting.ErrorCode ValidateInputs()
         {
             var result = Delighting.ErrorCode.NoErrors;
-            if (vm.baseTexture == null)
+            if (baseTexture == null)
                 result |= Delighting.ErrorCode.MissingBaseTexture;
-            if (vm.normalsTexture == null)
+            if (normalsTexture == null)
                 result |= Delighting.ErrorCode.MissingNormalsTexture;
-            if (vm.bentNormalsTexture == null)
+            if (bentNormalsTexture == null)
                 result |= Delighting.ErrorCode.MissingBentNormalsTexture;
-            if (vm.ambientOcclusionTexture == null)
+            if (ambientOcclusionTexture == null)
                 result |= Delighting.ErrorCode.MissingAmbientOcclusionTexture;
 
-            var checkSize = vm.baseTexture != null;
+            var checkSize = baseTexture != null;
             if (checkSize)
             {
-                var width = vm.baseTexture.width;
-                var height = vm.baseTexture.height;
+                var width = baseTexture.width;
+                var height = baseTexture.height;
 
-                if (vm.normalsTexture != null
-                    && (vm.normalsTexture.width != width || vm.normalsTexture.height != height))
+                if (normalsTexture != null
+                    && (normalsTexture.width != width || normalsTexture.height != height))
                     result |= Delighting.ErrorCode.WrongSizeNormalsTexture;
 
-                if (vm.bentNormalsTexture != null
-                    && (vm.bentNormalsTexture.width != width || vm.bentNormalsTexture.height != height))
+                if (bentNormalsTexture != null
+                    && (bentNormalsTexture.width != width || bentNormalsTexture.height != height))
                     result |= Delighting.ErrorCode.WrongSizeBentNormalsTexture;
 
-                if (vm.ambientOcclusionTexture != null
-                    && (vm.ambientOcclusionTexture.width != width || vm.ambientOcclusionTexture.height != height))
+                if (ambientOcclusionTexture != null
+                    && (ambientOcclusionTexture.width != width || ambientOcclusionTexture.height != height))
                     result |= Delighting.ErrorCode.WrongSizeAmbientOcclusionTexture;
 
-                if (vm.positionTexture != null
-                    && (vm.positionTexture.width != width || vm.positionTexture.height != height))
+                if (positionTexture != null
+                    && (positionTexture.width != width || positionTexture.height != height))
                     result |= Delighting.ErrorCode.WrongSizePositionTexture;
 
-                if (vm.maskTexture != null
-                    && (vm.maskTexture.width != width || vm.maskTexture.height != height))
+                if (maskTexture != null
+                    && (maskTexture.width != width || maskTexture.height != height))
                     result |= Delighting.ErrorCode.WrongSizeMaskTexture;
             }
 
-            if (PlayerSettings.colorSpace != ColorSpace.Linear)
+            if (QualitySettings.activeColorSpace != ColorSpace.Linear)
                 result |= Delighting.ErrorCode.ColorSpaceNotLinear;
 
             return result;
         }
 
-/*
-        public AsyncOperationEnumerator<Delighting.IProcessOperation> ProcessAsync(Delighting.ProcessArgs args)
+        public Coroutine ProcessAsync(Delighting.ProcessArgs args, Action<Delighting.IProcessOperation> onComplete)
+        {
+            if (onComplete == null)
+                throw new ArgumentNullException(nameof(onComplete));
+
+            if (args.fromStep != Delighting.ProcessStep.Gather
+                && args.fromStep != Delighting.ProcessStep.Delight
+                && args.fromStep != Delighting.ProcessStep.ColorCorrection)
+                throw new ArgumentOutOfRangeException(nameof(args), "fromStep must be Gather, Delight, or ColorCorrection.");
+            if (args.fromStep != Delighting.ProcessStep.Gather && m_LatLongArray == null)
+                throw new InvalidOperationException("Run a Gather process before continuing from a later step.");
+
+            return StartCoroutine(ProcessRoutine(args, onComplete));
+        }
+
+        IEnumerator ProcessRoutine(Delighting.ProcessArgs args, Action<Delighting.IProcessOperation> onComplete)
         {
             var error = ValidateInputs();
             if (error != Delighting.ErrorCode.NoErrors)
             {
-                var result = new AsyncOperationEnumerator<Delighting.IProcessOperation>(null, 0);
-                var width = 0;
-                var height = 0;
-                if (vm.baseTexture != null)
-                {
-                    width = vm.baseTexture.width;
-                    height = vm.baseTexture.height;
-                }
-                result.SetError(new Delighting.ProcessException(error, "Error during process", width, height));
-                return result;
+                onComplete(new ProcessOperation { error = error });
+                yield break;
             }
 
-            var e = DoProcess(args, true);
-            var stepCount = 0;
-            while (e.MoveNext()) ++stepCount;
+            var process = DoProcess(args);
+            while (process.MoveNext())
+            {
+                var operation = process.Current as Delighting.IProcessOperation;
+                if (operation != null)
+                {
+                    onComplete(operation);
+                    yield break;
+                }
 
-            return new AsyncOperationEnumerator<Delighting.IProcessOperation>(DoProcess(args, false), stepCount);
-        }*/
+                yield return process.Current;
+            }
+        }
 
         public Delighting.ErrorCode RenderPreview()
         {
@@ -223,94 +258,41 @@ namespace UnityEngine.Delighting
             var leftViewMode = vm.leftViewMode;
             var rightViewMode = vm.rightViewMode;
             var compareViewLerp = vm.compareViewLerp;
-            var baseTexture = vm.baseTexture;
-            var normalsTexture = vm.normalsTexture;
-            var bentNormalsTexture = vm.bentNormalsTexture;
-            var ambientOcclusionTexture = vm.ambientOcclusionTexture;
-            var maskTexture = vm.maskTexture;
+            var inputBaseTexture = baseTexture;
+            var inputNormalsTexture = normalsTexture;
+            var inputBentNormalsTexture = bentNormalsTexture;
+            var inputAmbientOcclusionTexture = ambientOcclusionTexture;
+            var inputMaskTexture = maskTexture;
 
             // Material setup
             kPreviewMaterial.SetFloat("_ComparePos", compareViewLerp);
-            SetupPreviewMaterial("Left", leftViewMode, baseTexture, delighted, normalsTexture, bentNormalsTexture, ambientOcclusionTexture, maskTexture);
-            SetupPreviewMaterial("Right", rightViewMode, baseTexture, delighted, normalsTexture, bentNormalsTexture, ambientOcclusionTexture, maskTexture);
+            SetupPreviewMaterial("Left", leftViewMode, inputBaseTexture, delighted, inputNormalsTexture, inputBentNormalsTexture, inputAmbientOcclusionTexture, inputMaskTexture);
+            SetupPreviewMaterial("Right", rightViewMode, inputBaseTexture, delighted, inputNormalsTexture, inputBentNormalsTexture, inputAmbientOcclusionTexture, inputMaskTexture);
 
             var oldRt = RenderTexture.active;
             Graphics.Blit(null, previewTexture, kPreviewMaterial, 0);
             RenderTexture.active = oldRt;
 
-            vm.SetPropertyChanged(DelightingViewModel.Properties.kPreviewTexture);
-
             return Delighting.ErrorCode.NoErrors;
-        }
-
-        public AsyncOperationEnumerator<Delighting.ILoadAssetFolderOperation> LoadInputFolderAsync(string inputFolderPath)
-        {
-            if (!AssetDatabase.IsValidFolder(inputFolderPath))
-                throw new ArgumentException("inputFolderPath is not a valid asset folder");
-
-            var assetPaths = Directory.GetFiles(inputFolderPath, "*", SearchOption.TopDirectoryOnly);
-
-            var result = new AsyncOperationEnumerator<Delighting.ILoadAssetFolderOperation>(LoadAssets(assetPaths), assetPaths.Length);
-            return result;
-        }
-
-        public void SetInput(Delighting.IInput input)
-        {
-            if (input.hasBaseTexture)
-                vm.baseTexture = input.baseTexture;
-            if (input.hasNormalsTexture)
-                vm.normalsTexture = input.normalsTexture;
-            if (input.hasBentNormalsTexture)
-                vm.bentNormalsTexture = input.bentNormalsTexture;
-            if (input.hasAmbientOcclusionTexture)
-                vm.ambientOcclusionTexture = input.ambientOcclusionTexture;
-            if (input.hasMaskTexture)
-                vm.maskTexture = input.maskTexture;
-            if (input.hasPositionTexture)
-                vm.positionTexture = input.positionTexture;
-            if (input.switchYZ.HasValue)
-                vm.switchYZaxes = input.switchYZ.Value;
-            if (input.removeHighlights.HasValue)
-                vm.removeHighlights = input.removeHighlights.Value;
-            if (input.removeDarkNoise.HasValue)
-                vm.removeDarkNoise = input.removeDarkNoise.Value;
-            if (input.separateDarkAreas.HasValue)
-                vm.separateDarkAreas = input.separateDarkAreas.Value;
-            if (input.forceLocalDelighting.HasValue)
-                vm.forceLocalDelighting = input.forceLocalDelighting.Value;
-
-            ResetReferenceGizmo();
         }
 
         public void Reset()
         {
-            vm.baseTexture = null;
-            vm.normalsTexture = null;
-            vm.bentNormalsTexture = null;
-            vm.ambientOcclusionTexture = null;
-            vm.positionTexture = null;
-            vm.maskTexture = null;
-
-            vm.smoothNormals = 0;
-            vm.removeDarkNoise = 0.0f;
-            vm.removeHighlights = 0.3f;
-            vm.separateDarkAreas = 0.0f;
-            vm.forceLocalDelighting = 0.0f;
-
-            vm.exposureGizmoRadius = 256;
-            vm.exposureGizmoPosition = Vector2.zero;
-
-            vm.loadingShow = false;
-            vm.compareViewLerp = 0.5f;
-            vm.fitCanvasToWindow = true;
+            vm.Reset();
+            baseTexture = null;
+            normalsTexture = null;
+            bentNormalsTexture = null;
+            ambientOcclusionTexture = null;
+            positionTexture = null;
+            maskTexture = null;
         }
 
         public void ResetReferenceGizmo()
         {
-            if (vm.baseTexture != null)
+            if (baseTexture != null)
             {
-                vm.exposureGizmoPosition = new Vector2(vm.baseTexture.width * 0.5f, vm.baseTexture.height * 0.5f);
-                vm.exposureGizmoRadius = Mathf.Min(vm.baseTexture.width * 0.1f, vm.baseTexture.height * 0.1f);
+                vm.exposureGizmoPosition = new Vector2(baseTexture.width * 0.5f, baseTexture.height * 0.5f);
+                vm.exposureGizmoRadius = Mathf.Min(baseTexture.width * 0.1f, baseTexture.height * 0.1f);
             }
             else
             {
@@ -319,359 +301,148 @@ namespace UnityEngine.Delighting
             }
         }
 
-        IEnumerator DoProcess(Delighting.ProcessArgs args, bool dryRun)
+        IEnumerator DoProcess(Delighting.ProcessArgs args)
         {
-            // ------------------------------------------------------------------------------------
-            // Render loop goes here
-
-            ///
             if (args.fromStep == Delighting.ProcessStep.Gather)
             {
-                // Prepare outputs
-                if (!dryRun)
-                {
-                    m_Result = RuntimeDelightingHelpers.InstantiateRTIfRequired(m_Result, vm.baseTexture.width, vm.baseTexture.height, true, TextureWrapMode.Clamp);
-                    m_AOCorrected = RuntimeDelightingHelpers.InstantiateRTIfRequired(m_AOCorrected, vm.ambientOcclusionTexture.width, vm.ambientOcclusionTexture.height, true, TextureWrapMode.Clamp);
-                    vm.latLongA = RuntimeDelightingHelpers.InstantiateRTIfRequired(vm.latLongA, kEnvSize, kEnvSize / 2, false, TextureWrapMode.Clamp);
-                    vm.bakedLUT = RuntimeDelightingHelpers.InstantiateRTIfRequired(vm.bakedLUT, 64, 64, false, TextureWrapMode.Clamp);
-                }
+                m_Result = RuntimeDelightingHelpers.InstantiateRTIfRequired(m_Result, baseTexture.width, baseTexture.height, true, TextureWrapMode.Clamp);
+                m_AOCorrected = RuntimeDelightingHelpers.InstantiateRTIfRequired(m_AOCorrected, ambientOcclusionTexture.width, ambientOcclusionTexture.height, true, TextureWrapMode.Clamp);
+                vm.latLongA = RuntimeDelightingHelpers.InstantiateRTIfRequired(vm.latLongA, kEnvSize, kEnvSize / 2, false, TextureWrapMode.Clamp);
+                vm.bakedLUT = RuntimeDelightingHelpers.InstantiateRTIfRequired(vm.bakedLUT, 64, 64, false, TextureWrapMode.Clamp);
                 yield return null;
 
-                RenderTexture GlobalLatLong = null;
-                if (!dryRun)
+                var globalLatLong = vm.latLongA;
+                if (m_LatLongArray != null)
                 {
-                    GlobalLatLong = vm.latLongA;
-                    if (m_LatLongArray != null)
-                    {
-                        m_LatLongArray.Release();
-                        m_LatLongArray = null;
-                    }
-
-                    if (vm.latLongAverage != null)
-                    {
-                        vm.latLongAverage.Release();
-                        vm.latLongAverage = null;
-                    }
-
-                    // Recover missing AO from BaseTex
-                    processAOrecover();
+                    m_LatLongArray.Release();
+                    m_LatLongArray = null;
                 }
+                if (vm.latLongAverage != null)
+                {
+                    vm.latLongAverage.Release();
+                    vm.latLongAverage = null;
+                }
+
+                processAOrecover();
                 yield return null;
 
-                if (!dryRun)
-                {
-                    // LatLong array gather pass
-                    m_LatLongArray = GatherLLArray(GlobalLatLong.width, GlobalLatLong.height); // Store colors per direction info as LatLong map 
-                    CleanBuffer(m_LatLongArray, 1); // Remove small weight points
-                }
+                m_LatLongArray = GatherLLArray(globalLatLong.width, globalLatLong.height);
+                CleanBuffer(m_LatLongArray, 1);
                 yield return null;
 
-
-                if (!dryRun)
-                {
-                    // Store and normalize the Global LatLong
-                    NormalizeLatLong(m_LatLongArray, GlobalLatLong);
-                }
+                NormalizeLatLong(m_LatLongArray, globalLatLong);
                 yield return null;
 
-                if (!dryRun)
-                {
-                    // Find the average color and use it as color reference
-                    vm.latLongAverage = AverageLatLong(GlobalLatLong);
-                }
+                vm.latLongAverage = AverageLatLong(globalLatLong);
                 yield return null;
-
             }
 
-            ///
-            if (args.fromStep == Delighting.ProcessStep.Delight 
+            if (args.fromStep == Delighting.ProcessStep.Delight
                 || args.fromStep == Delighting.ProcessStep.Gather)
             {
-                if (!dryRun)
+                Assert.IsNotNull(m_LatLongArray);
+                Assert.IsNotNull(vm.latLongAverage);
+
+                if (m_LutArrayGather != null)
                 {
-                    Assert.IsNotNull(m_LatLongArray);
-                    Assert.IsNotNull(vm.latLongAverage);
-
-                    // Prepare outputs
-                    if (m_LutArrayGather != null)
-                    {
-                        m_LutArrayGather.Release();
-                        m_LutArrayGather = null;
-                    }
-
-                    // Inververse IBL pass: use the LatLong array to get back the albedo. No occlusion compensation
-                    DelightingArray(m_Result, m_LatLongArray, vm.latLongAverage, kEnvSize, kEnvSize / 2);
+                    m_LutArrayGather.Release();
+                    m_LutArrayGather = null;
                 }
+
+                DelightingArray(m_Result, m_LatLongArray, vm.latLongAverage, kEnvSize, kEnvSize / 2);
                 yield return null;
 
-
-                if (!dryRun)
-                {
-                    // LUT Gathering pass - Gather Occlusion + GI and store it in a LUT
-                    m_LutArrayGather = GatherLUTArray(true, vm.bakedLUT.width, vm.bakedLUT.height);
-
-                    CleanBuffer(m_LutArrayGather, 1);
-                }
+                m_LutArrayGather = GatherLUTArray(true, vm.bakedLUT.width, vm.bakedLUT.height);
+                CleanBuffer(m_LutArrayGather, 1);
                 yield return null;
 
-                if (!dryRun)
-                    NormalizeLUT(m_LutArrayGather, vm.bakedLUT); // Used just to make the preview !!! Change the name
+                NormalizeLUT(m_LutArrayGather, vm.bakedLUT);
                 yield return null;
 
-                // Apply LUT
-                if (!dryRun)
-                    ApplyLUTArray(m_Result, m_LutArrayGather, vm.latLongAverage, vm.bakedLUT.width, vm.bakedLUT.height, kGridSize); // Apply inverse LUT for de-light Occlusion + GI
+                ApplyLUTArray(m_Result, m_LutArrayGather, vm.latLongAverage, vm.bakedLUT.width, vm.bakedLUT.height, kGridSize);
                 yield return null;
             }
 
-            ///
             if (args.fromStep == Delighting.ProcessStep.Delight
                 || args.fromStep == Delighting.ProcessStep.Gather
                 || args.fromStep == Delighting.ProcessStep.ColorCorrection)
             {
-                if (!dryRun)
-                {
-                    m_ColorCorrect = RuntimeDelightingHelpers.InstantiateRTIfRequired(m_ColorCorrect, vm.baseTexture.width, vm.baseTexture.height, false, TextureWrapMode.Clamp);
-                    ColorCorrection(m_ColorCorrect, m_LatLongArray, vm.latLongAverage, kEnvSize, kEnvSize / 2); // Apply Color Correction using Reference/Average Color, and various filters
-                }
+                m_ColorCorrect = RuntimeDelightingHelpers.InstantiateRTIfRequired(m_ColorCorrect, baseTexture.width, baseTexture.height, false, TextureWrapMode.Clamp);
+                ColorCorrection(m_ColorCorrect, m_LatLongArray, vm.latLongAverage, kEnvSize, kEnvSize / 2);
                 yield return null;
             }
 
-            // End of render loop
-            // ------------------------------------------------------------------------------------
-
-            yield return dryRun
-                ? null
-                : new ProcessOperation()
+            yield return new ProcessOperation()
             {
                 error = Delighting.ErrorCode.NoErrors,
                 result = args.calculateResult ? CreateDelightedTextureFromResult() : null
             };
         }
 
-        IEnumerator LoadAssets(string[] assetPaths)
-        {
-            var result = new LoadAssetFolderOperation();
-
-            for (int i = 0; i < assetPaths.Length; i++)
-            {
-                var assetPath = assetPaths[i];
-                if (assetPath.EndsWith(".meta"))
-                    continue;
-
-                if (DelightingHelpers.IsPathSuffixed(assetPath, vm.positionsTextureSuffix))
-                {
-                    var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
-                    if (texture != null)
-                    {
-                        log.LogFormat(LogType.Log, "Found Position Texture {0}", assetPath);
-                        result.positionTexture = texture;
-                        result.hasPositionTexture = true;
-                    }
-                }
-                else if (DelightingHelpers.IsPathSuffixed(assetPath, vm.ambientOcclusionTextureSuffix))
-                {
-                    var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
-                    if (texture != null)
-                    {
-                        log.LogFormat(LogType.Log, "Found Ambient Occlusion Texture {0}", assetPath);
-                        result.ambientOcclusionTexture = texture;
-                        result.hasAmbientOcclusionTexture = true;
-                    }
-                }
-                else if (DelightingHelpers.IsPathSuffixed(assetPath, vm.baseTextureSuffix))
-                {
-                    var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
-                    if (texture != null)
-                    {
-                        log.LogFormat(LogType.Log, "Found Base Texture {0}", assetPath);
-                        result.baseTexture = texture;
-                        result.hasBaseTexture = true;
-                    }
-                }
-                else if (DelightingHelpers.IsPathSuffixed(assetPath, vm.bentNormalsTextureSuffix))
-                {
-                    var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
-                    if (texture != null)
-                    {
-                        log.LogFormat(LogType.Log, "Found Bent Normals Texture {0}", assetPath);
-                        result.bentNormalsTexture = texture;
-                        result.hasBentNormalsTexture = true;
-                    }
-                }
-                else if (DelightingHelpers.IsPathSuffixed(assetPath, vm.normalsTextureSuffix))
-                {
-                    var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
-                    if (texture != null)
-                    {
-                        log.LogFormat(LogType.Log, "Found Normals Texture {0}", assetPath);
-                        result.normalsTexture = texture;
-                        result.hasNormalsTexture = true;
-                    }
-                }
-                else if (DelightingHelpers.IsPathSuffixed(assetPath, vm.maskTextureSuffix))
-                {
-                    var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
-                    if (texture != null)
-                    {
-                        log.LogFormat(LogType.Log, "Found Normals Texture {0}", assetPath);
-                        result.maskTexture = texture;
-                        result.hasMaskTexture = true;
-                    }
-                }
-
-                yield return null;
-            }
-
-            yield return result;
-        }
 #endregion
 
-        public void ExportMainEnvMapDialog()
-        {
-            var targetPath = ShowExportPathPanel("Save main env map texture", "_MainEnvMap", "exr");
-            if (!string.IsNullOrEmpty(targetPath))
-            {
-                var resultTexture = CreateEnvMapTextureFromResult();
-                File.WriteAllBytes(targetPath, resultTexture.EncodeToEXR(Texture2D.EXRFlags.OutputAsFloat));
-                UnityObject.DestroyImmediate(resultTexture);
-
-                SetImporterForEnvMapTexture(targetPath);
-            }
-        }
-
-        public void ExportDelightedTextureDialog()
-        {
-            var targetPath = ShowExportPathPanel("Save de-lighted texture", "_NoLight", "png");
-            if (!string.IsNullOrEmpty(targetPath))
-            {
-                var delightedTexture = CreateDelightedTextureFromResult();
-                var bytes = delightedTexture.EncodeToPNG();
-                File.WriteAllBytes(targetPath, bytes);
-                UnityObject.DestroyImmediate(delightedTexture);
-
-                SetImporterForDelightedTexture(targetPath);
-            }
-        }
-
         
-        Texture2D CreateDelightedTextureFromResult()
+        public Texture2D CreateDelightedTextureFromResult()
         {
-            Assert.IsNotNull(m_ColorCorrect);
+            if (m_ColorCorrect == null)
+                throw new InvalidOperationException("Process the input textures before creating the delighted texture.");
 
             var temporaryRT = RenderTexture.GetTemporary(m_ColorCorrect.width, m_ColorCorrect.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
 #if UNITY_2018_1_OR_NEWER
-            DelightingHelpers.PushSRGBWrite(true);
+            RuntimeDelightingHelpers.PushSRGBWrite(true);
 #else
-            DelightingHelpers.PushSRGBWrite(false);
+            RuntimeDelightingHelpers.PushSRGBWrite(false);
 #endif
-            Graphics.Blit(m_ColorCorrect, temporaryRT);
-            DelightingHelpers.PopSRGBWrite();
-
-            var exportedUnlit = new Texture2D(m_ColorCorrect.width, m_ColorCorrect.height, TextureFormat.ARGB32, false, false);
             RenderTexture previous = RenderTexture.active;
-            RenderTexture.active = temporaryRT;
-            exportedUnlit.ReadPixels(new Rect(0, 0, m_ColorCorrect.width, m_ColorCorrect.height), 0, 0, false);
-            exportedUnlit.Apply();
-            RenderTexture.active = previous;
-
-            return exportedUnlit;
+            try
+            {
+                Graphics.Blit(m_ColorCorrect, temporaryRT);
+                var exportedUnlit = new Texture2D(m_ColorCorrect.width, m_ColorCorrect.height, TextureFormat.ARGB32, false, false);
+                RenderTexture.active = temporaryRT;
+                exportedUnlit.ReadPixels(new Rect(0, 0, m_ColorCorrect.width, m_ColorCorrect.height), 0, 0, false);
+                exportedUnlit.Apply();
+                return exportedUnlit;
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                RuntimeDelightingHelpers.PopSRGBWrite();
+                RenderTexture.ReleaseTemporary(temporaryRT);
+            }
         }
 
-        
-        Texture2D CreateEnvMapTextureFromResult()
+        public Texture2D CreateEnvMapTextureFromResult()
         {
-            Assert.IsNotNull(m_ColorCorrect);
+            if (m_ColorCorrect == null || vm.latLongA == null || vm.latLongAverage == null)
+                throw new InvalidOperationException("Process the input textures before creating the environment map.");
 
-            var mat = DelightingService.GetLatLongMaterial(
+            var mat = GetLatLongMaterial(
             vm.latLongA,
-            vm.normalsTexture,
+            normalsTexture,
             vm.latLongAverage,
             vm.overrideReferenceZone,
             vm.latLongExposure,
-            vm.safetyZoneParams,
+            safetyZoneParams,
             true);
 
             var temporaryRT = RenderTexture.GetTemporary(vm.latLongA.width, vm.latLongA.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
-            DelightingHelpers.PushSRGBWrite(false);
-            Graphics.Blit(null, temporaryRT, mat, 0);
-            DelightingHelpers.PopSRGBWrite();
-
-            var exportedLatLong = new Texture2D(vm.latLongA.width, vm.latLongA.height, TextureFormat.RGBAFloat, false, true);
+            RuntimeDelightingHelpers.PushSRGBWrite(false);
             RenderTexture previous = RenderTexture.active;
-            RenderTexture.active = temporaryRT;
-            exportedLatLong.ReadPixels(new Rect(0, 0, vm.latLongA.width, vm.latLongA.height), 0, 0, false);
-            exportedLatLong.Apply();
-            RenderTexture.active = previous;
-            GL.sRGBWrite = false;
-
-            return exportedLatLong;
-        }
-
-        string ShowExportPathPanel(string description, string suffix, string ext)
-        {
-            /*
-            Assert.IsNotNull(m_Result);
-
-            var directory = Application.dataPath;
-            var baseTextureName = "baseColor.png";
-            if (vm.baseTexture != null)
+            try
             {
-                var baseTexturePath = AssetDatabase.GetAssetPath(vm.baseTexture);
-                if (!string.IsNullOrEmpty(baseTexturePath))
-                {
-                    baseTextureName = baseTexturePath;
-                    directory = Path.GetDirectoryName(baseTexturePath);
-                }
+                Graphics.Blit(null, temporaryRT, mat, 0);
+                var exportedLatLong = new Texture2D(vm.latLongA.width, vm.latLongA.height, TextureFormat.RGBAFloat, false, true);
+                RenderTexture.active = temporaryRT;
+                exportedLatLong.ReadPixels(new Rect(0, 0, vm.latLongA.width, vm.latLongA.height), 0, 0, false);
+                exportedLatLong.Apply();
+                return exportedLatLong;
             }
-            var defaultName = GetDefaultDelightedTextureOutputfile(baseTextureName, suffix);
-            var targetPath = EditorUtility.SaveFilePanel(description, directory, defaultName, ext);
-            return targetPath;
-            */
-            return "";
-        }
-
-        static void SetImporterForEnvMapTexture(string assetPath)
-        {
-            /*
-            if (!assetPath.StartsWith(Application.dataPath))
-                return;
-
-            var path = "Assets" + assetPath.Substring(Application.dataPath.Length);
-
-            AssetDatabase.Refresh();
-
-            var textureImporter = (TextureImporter)AssetImporter.GetAtPath(path);
-
-            textureImporter.maxTextureSize = 8192;
-            textureImporter.textureCompression = TextureImporterCompression.Uncompressed;
-            textureImporter.mipmapEnabled = true;
-            textureImporter.SaveAndReimport();
-            */
-        }
-
-        static void SetImporterForDelightedTexture(string assetPath)
-        {
-            /*
-            if (!assetPath.StartsWith(Application.dataPath))
-                return;
-
-            var path = "Assets" + assetPath.Substring(Application.dataPath.Length);
-
-            AssetDatabase.Refresh();
-
-            var textureImporter = (TextureImporter)AssetImporter.GetAtPath(path);
-            
-            textureImporter.maxTextureSize = 8192;
-            textureImporter.textureCompression = TextureImporterCompression.Uncompressed;
-            textureImporter.mipmapEnabled = true;
-            textureImporter.SaveAndReimport();
-            */
-        }
-
-        static string GetDefaultDelightedTextureOutputfile(string path, string suffix)
-        {
-            return Path.GetFileNameWithoutExtension(path) + suffix;
+            finally
+            {
+                RenderTexture.active = previous;
+                RuntimeDelightingHelpers.PopSRGBWrite();
+                RenderTexture.ReleaseTemporary(temporaryRT);
+            }
         }
 
         static void SetupPreviewMaterial(
@@ -723,8 +494,8 @@ namespace UnityEngine.Delighting
        void processAOrecover()
         {
             var material = kRecoverAO;
-            material.SetTexture("_BaseColor", vm.baseTexture);
-            material.SetTexture("_AO", vm.ambientOcclusionTexture);
+            material.SetTexture("_BaseColor", baseTexture);
+            material.SetTexture("_AO", ambientOcclusionTexture);
             material.SetFloat("_AOrecover", vm.separateDarkAreas);
 
             Graphics.Blit(null, m_AOCorrected, material, 0);
@@ -743,18 +514,18 @@ namespace UnityEngine.Delighting
             var cs = kLatLongArrayGatherComputeShader;
             int kernel = cs.FindKernel("KLatLongArrayGather");
             cs.SetBuffer(kernel, "_LatLongArray", latLongArray);
-            cs.SetTexture(kernel, "_SourceBase", vm.baseTexture);
-            cs.SetTexture(kernel, "_SourceNM", vm.normalsTexture);
-            //cs.SetTexture(kernel, "_SourceAO", vm.ambientOcclusionTexture);
+            cs.SetTexture(kernel, "_SourceBase", baseTexture);
+            cs.SetTexture(kernel, "_SourceNM", normalsTexture);
+            //cs.SetTexture(kernel, "_SourceAO", ambientOcclusionTexture);
             cs.SetTexture(kernel, "_SourceAO", m_AOCorrected);
-            cs.SetVector("_TextureSizes", new Vector4(vm.baseTexture.width, vm.baseTexture.height, outWidth, outHeight));
+            cs.SetVector("_TextureSizes", new Vector4(baseTexture.width, baseTexture.height, outWidth, outHeight));
             cs.SetBool("_SwitchYZ", vm.switchYZaxes);
 
 
 
-            if (vm.maskTexture != null)
+            if (maskTexture != null)
             {
-                cs.SetTexture(kernel, "_SourceMask", vm.maskTexture);
+                cs.SetTexture(kernel, "_SourceMask", maskTexture);
                 cs.SetBool("_ValidMask", true);
             }
             else
@@ -762,9 +533,9 @@ namespace UnityEngine.Delighting
                 cs.SetBool("_ValidMask", false);
             }
 
-            if (vm.positionTexture != null)
+            if (positionTexture != null)
             {
-                cs.SetTexture(kernel, "_SourcePos", vm.positionTexture);
+                cs.SetTexture(kernel, "_SourcePos", positionTexture);
                 cs.SetBool("_ValidPosition", true);
             }
             else
@@ -773,13 +544,13 @@ namespace UnityEngine.Delighting
             }
 
 
-            cs.Dispatch(kernel, Mathf.CeilToInt(vm.baseTexture.width / 32f), Mathf.CeilToInt(vm.baseTexture.height / 32f), 1);
+            cs.Dispatch(kernel, Mathf.CeilToInt(baseTexture.width / 32f), Mathf.CeilToInt(baseTexture.height / 32f), 1);
 
             return latLongArray;
         }
 
 
-        static void CleanBuffer(ComputeBuffer _buffer, int threshold)
+        void CleanBuffer(ComputeBuffer _buffer, int threshold)
         {
             const uint k_MaxDispatchCount = 65535;
             
@@ -802,7 +573,7 @@ namespace UnityEngine.Delighting
         }
 
 
-        static void NormalizeLatLong(ComputeBuffer latLongGather, RenderTexture latLong)
+        void NormalizeLatLong(ComputeBuffer latLongGather, RenderTexture latLong)
         {
             var material = kLatLongNormMaterial;
             material.SetVector("_LLOutputSize", new Vector2(latLong.width, latLong.height));
@@ -835,18 +606,18 @@ namespace UnityEngine.Delighting
             material.SetBuffer("_AverageColor", averageCol);
             material.SetVector("_LLOutputSize", new Vector2(LLwidth, LLheight));
 
-            material.SetTexture("_BaseText", vm.baseTexture);
+            material.SetTexture("_BaseText", baseTexture);
             material.SetTexture("_AO", m_AOCorrected);
-            material.SetTexture("_NM", vm.normalsTexture);
+            material.SetTexture("_NM", normalsTexture);
             material.SetFloat("_Blur", vm.smoothNormals);
             material.SetFloat("_ForceLocalDL", vm.forceLocalDelighting);
-            material.SetInt("_Width", vm.baseTexture.width);
-            material.SetInt("_Height", vm.baseTexture.height);
+            material.SetInt("_Width", baseTexture.width);
+            material.SetInt("_Height", baseTexture.height);
             material.SetInt("_SwitchAxes", vm.switchYZaxes ? 1 : 0);
 
-            if (vm.maskTexture != null)
+            if (maskTexture != null)
             {
-                material.SetTexture("_Mask", vm.maskTexture);
+                material.SetTexture("_Mask", maskTexture);
                 material.SetInt("_ValidMask", 1);
             }
             else
@@ -854,9 +625,9 @@ namespace UnityEngine.Delighting
                 material.SetInt("_ValidMask", 0);
             }
 
-            if (vm.positionTexture != null)
+            if (positionTexture != null)
             {
-                material.SetTexture("_Position", vm.positionTexture);
+                material.SetTexture("_Position", positionTexture);
                 material.SetInt("_ValidPosition", 1);
             }
             else
@@ -882,18 +653,18 @@ namespace UnityEngine.Delighting
             int kernel = cs.FindKernel("KLUTArrayGather");
             cs.SetBuffer(kernel, "_LUT", LUT);
             cs.SetTexture(kernel, "_SourceBase", m_Result);
-            cs.SetTexture(kernel, "_SourceNM", vm.normalsTexture);
-            cs.SetTexture(kernel, "_SourceBNM", vm.bentNormalsTexture);
+            cs.SetTexture(kernel, "_SourceNM", normalsTexture);
+            cs.SetTexture(kernel, "_SourceBNM", bentNormalsTexture);
             cs.SetTexture(kernel, "_SourceAO", m_AOCorrected);
-            cs.SetVector("_TextureSizes", new Vector4(vm.baseTexture.width, vm.baseTexture.height, outWidth, outHeight));
+            cs.SetVector("_TextureSizes", new Vector4(baseTexture.width, baseTexture.height, outWidth, outHeight));
             cs.SetBool("_Switch", vm.switchYZaxes);
             cs.SetBool("_Mode", mode);
 
 
 
-            if (vm.maskTexture != null)
+            if (maskTexture != null)
             {
-                cs.SetTexture(kernel, "_SourceMask", vm.maskTexture);
+                cs.SetTexture(kernel, "_SourceMask", maskTexture);
                 cs.SetBool("_ValidMask", true);
             }
             else
@@ -902,9 +673,9 @@ namespace UnityEngine.Delighting
             }
 
 
-            if (vm.positionTexture != null)
+            if (positionTexture != null)
             {
-                cs.SetTexture(kernel, "_SourcePos", vm.positionTexture);
+                cs.SetTexture(kernel, "_SourcePos", positionTexture);
                 cs.SetBool("_ValidPosition", true);
             }
             else
@@ -913,7 +684,7 @@ namespace UnityEngine.Delighting
             }
 
 
-            cs.Dispatch(kernel, Mathf.CeilToInt(vm.baseTexture.width / 32f), Mathf.CeilToInt(vm.baseTexture.height / 32f), 1);
+            cs.Dispatch(kernel, Mathf.CeilToInt(baseTexture.width / 32f), Mathf.CeilToInt(baseTexture.height / 32f), 1);
 
             return LUT;
         }
@@ -940,15 +711,15 @@ namespace UnityEngine.Delighting
             material.SetBuffer("_AverageColor", latLongAverage);
             material.SetBuffer("_LUTArray", LUTArray);
             material.SetTexture("_BaseText", color);
-            material.SetTexture("_NM", vm.normalsTexture);
-            material.SetTexture("_BNM", vm.bentNormalsTexture);
+            material.SetTexture("_NM", normalsTexture);
+            material.SetTexture("_BNM", bentNormalsTexture);
             material.SetTexture("_AO", m_AOCorrected);
             material.SetFloat("_ForceLocalDL", vm.forceLocalDelighting);
 
 
-            if (vm.maskTexture != null)
+            if (maskTexture != null)
             {
-                material.SetTexture("_Mask", vm.maskTexture);
+                material.SetTexture("_Mask", maskTexture);
                 material.SetInt("_ValidMask", 1);
             }
             else
@@ -957,9 +728,9 @@ namespace UnityEngine.Delighting
             }
 
 
-            if (vm.positionTexture != null)
+            if (positionTexture != null)
             {
-                material.SetTexture("_Position", vm.positionTexture);
+                material.SetTexture("_Position", positionTexture);
                 material.SetInt("_ValidPosition", 1);
             }
             else
@@ -980,13 +751,13 @@ namespace UnityEngine.Delighting
             var material = kColorCorrectionMaterial;
 
 
-            material.SetTexture("_BaseText", vm.baseTexture);
+            material.SetTexture("_BaseText", baseTexture);
             material.SetTexture("_colorText", m_Result);
             material.SetTexture("_latLong", vm.latLongA);
             material.SetBuffer("_AverageColor", averageCol);
-            material.SetTexture("_SourceNM", vm.normalsTexture);
+            material.SetTexture("_SourceNM", normalsTexture);
             material.SetFloat("_ShowDir", 1);
-            material.SetVector("_SafetyZoneParams", vm.safetyZoneParams);
+            material.SetVector("_SafetyZoneParams", safetyZoneParams);
             material.SetInt("_UseSaftyZone", vm.overrideReferenceZone ? 1 : 0);
             material.SetFloat("_RemoveHighlights", vm.removeHighlights);
             material.SetFloat("_RemoveDarkNoise", vm.removeDarkNoise);
