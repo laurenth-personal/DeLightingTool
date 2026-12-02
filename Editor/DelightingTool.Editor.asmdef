@@ -1,5 +1,9 @@
 {
     "name": "DelightingTool.Editor",
+    "rootNamespace": "",
+    "references": [
+        "GUID:aded61efadc9a4806b2c7bc4453e1b20"
+    ],
     "includePlatforms": [
         "Editor"
     ],
@@ -9,5 +13,6 @@
     "precompiledReferences": [],
     "autoReferenced": true,
     "defineConstraints": [],
+    "versionDefines": [],
     "noEngineReferences": false
 }
